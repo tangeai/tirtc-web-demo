@@ -53,7 +53,7 @@ export class ReplayPlayer extends Emitter {
       if (!this.#mount(storage, videoChannelId, audioChannelId)) return this.#setState({ status: '请先查询' });
     }
 
-    const code = this.#replay.play(startTimeMs, endTimeMs);
+    const code = this.#replay.play({ startTimeMs, endTimeMs });
     if (code !== ErrorCode.OK) return this.#setState({ status: `播放失败：${code}` });
 
     this.#setState({
@@ -71,7 +71,9 @@ export class ReplayPlayer extends Emitter {
     if (!this.#replay || !range) return;
 
     let code = this.#replay.seek(timeMs);
-    if (code !== ErrorCode.OK) code = this.#replay.play(range.startTimeMs, range.endTimeMs, timeMs);
+    if (code !== ErrorCode.OK) {
+      code = this.#replay.play({ startTimeMs: range.startTimeMs, endTimeMs: range.endTimeMs, initialTimeMs: timeMs });
+    }
     if (code !== ErrorCode.OK) return this.#setState({ status: `跳转失败：${code}` });
     // 不等 SDK 的下一次时间回调，先把进度拨过去
     this.#setState({ currentTimeMs: timeMs });
@@ -127,10 +129,10 @@ export class ReplayPlayer extends Emitter {
     replay.onCompleted = () => this.#setState({ status: '播放完成', currentTimeMs: this.state.range?.endTimeMs ?? 0 });
     replay.onError = (code) => this.#setState({ status: `播放失败：${code}`, range: null, currentTimeMs: 0 });
 
-    this.#videoOutput.attach(replay, videoChannelId);
-    // 换通道要拆掉上一路。音频留空就只出画面，不能把 null 传给 attach，否则会当成通道 0。
+    this.#videoOutput.attach({ replay, channelId: videoChannelId });
+    // 换通道要拆掉上一路。音频留空就只出画面，channelId 必填，不能传 null。
     if (audioChannelId == null) this.#audioOutput.detach();
-    else this.#audioOutput.attach(replay, audioChannelId);
+    else this.#audioOutput.attach({ replay, channelId: audioChannelId });
     this.#storage = storage;
     this.#channels = { videoChannelId, audioChannelId };
     this.#replay = replay;

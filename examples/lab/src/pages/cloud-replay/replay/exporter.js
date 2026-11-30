@@ -35,9 +35,10 @@ export class Exporter extends Emitter {
     const options = { startTimeMs, endTimeMs: end, videoChannelId };
     // SDK 把 null 当成非法通道。不传 audioChannelId 才是只导出画面。
     if (audioChannelId != null) options.audioChannelId = audioChannelId;
-    const { code, task } = storage.exportRecording(options, (progress) =>
-      this.#setState({ status: `导出中 ${Math.round(progress * 100)}%` }),
-    );
+    const { code, task } = storage.exportRecording({
+      ...options,
+      onProgress: (progress) => this.#setState({ status: `导出中 ${Math.round(progress * 100)}%` }),
+    });
     if (code !== ErrorCode.OK) return this.#setState({ status: `导出失败：${code}` });
 
     this.#task = task;

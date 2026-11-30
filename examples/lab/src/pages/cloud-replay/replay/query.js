@@ -66,7 +66,7 @@ export class Query extends Emitter {
     if (seq !== this.#seq) return;
     if (code !== ErrorCode.OK) return this.#setState({ status: `初始化失败：${code}` });
 
-    const result = await this.#client.storage.listRecordingDays(startDate, endDate, this.#timeZoneId);
+    const result = await this.#client.storage.listRecordingDays({ startDate, endDate, timeZoneId: this.#timeZoneId });
     if (seq !== this.#seq) return;
     if (result.code !== ErrorCode.OK) return this.#setState({ status: `日期查询失败：${result.code}` });
 
@@ -83,7 +83,10 @@ export class Query extends Emitter {
     }
 
     const { dayStartMs, nextDayStartMs } = dayRangeMs(date);
-    const { code, recordings } = await this.#client.storage.listRecordings(dayStartMs, nextDayStartMs);
+    const { code, recordings } = await this.#client.storage.listRecordings({
+      startTimeMs: dayStartMs,
+      endTimeMs: nextDayStartMs,
+    });
     if (seq !== this.#seq) return;
     if (code !== ErrorCode.OK) return this.#setState({ status: `查询失败：${code}` });
     this.#setState({ status: `共 ${recordings.length} 段录像`, recordings });
