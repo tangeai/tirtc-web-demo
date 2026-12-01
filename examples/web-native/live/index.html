@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="../favicon.ico" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no"
+    />
+    <title>实时直播</title>
+    <style>
+      .input-card {
+        max-width: 768px;
+      }
+
+      /* canvas 不要加边框或内边距，否则画面坐标会偏 */
+      canvas.video-container {
+        display: block;
+        width: calc(100vw * 0.96);
+        height: calc(100vw * 0.96 * 9 / 16);
+        margin-top: 10px;
+        margin-left: auto;
+        margin-right: auto;
+        padding: 0;
+        border: 0;
+        background-color: #111;
+      }
+
+      @media screen and (min-width: 576px) {
+        canvas.video-container {
+          width: calc(100vw * 0.56);
+          height: calc(100vw * 0.56 * 9 / 16);
+        }
+      }
+    </style>
+
+    <!-- <link href="https://cdnjs.snrat.com/ajax/libs/twitter-bootstrap/5.2.3/css/bootstrap.min.css" rel="stylesheet" /> -->
+    <link href="../vendor/bootstrap.min.css" rel="stylesheet" />
+  </head>
+
+  <body>
+    <canvas class="video-container" id="video-view"></canvas>
+
+    <div class="my-3 mx-2">
+      <div class="mt-3 mx-auto card input-card">
+        <div class="card-body row g-3 align-items-end">
+          <div class="col-12 d-flex justify-content-between align-items-center">
+            <div class="d-flex align-items-center gap-2">
+              <label class="mb-0">实时直播</label>
+              <span id="status-badge" class="badge text-bg-secondary">加载播放器中</span>
+            </div>
+            <a class="btn btn-secondary btn-sm" href="play-url.html">生成链接</a>
+          </div>
+
+          <div class="col-6">
+            <label class="form-label small" for="device-id">设备ID</label>
+            <input type="text" class="form-control form-control-sm" id="device-id" name="device-id" placeholder="设备 ID" />
+          </div>
+          <div class="col-6">
+            <label class="form-label small" for="token">Token</label>
+            <input type="text" class="form-control form-control-sm" id="token" name="token" placeholder="连接 Token" autocomplete="off" />
+          </div>
+          <div class="col-12">
+            <label class="form-label small" for="app-id">App ID</label>
+            <input type="text" class="form-control form-control-sm" id="app-id" name="app-id" placeholder="App ID" />
+          </div>
+
+          <div class="col-3">
+            <button name="play" class="btn btn-primary btn-sm" disabled>播放</button>
+          </div>
+          <div class="col-3">
+            <button name="stop" class="btn btn-secondary btn-sm" disabled>停止</button>
+          </div>
+          <div class="col-3">
+            <button name="talk-start" class="btn btn-secondary btn-sm" disabled>开始对讲</button>
+          </div>
+          <div class="col-3">
+            <button name="talk-stop" class="btn btn-secondary btn-sm" disabled>停止对讲</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="mt-3 mx-auto card input-card">
+        <div class="card-body row g-3 align-items-end">
+          <div class="col-12">
+            <label>命令 & 流消息</label>
+          </div>
+          <div class="col-3">
+            <button name="send-command" class="btn btn-secondary btn-sm" disabled>发送命令</button>
+          </div>
+          <div class="col-3">
+            <button name="send-stream-message" class="btn btn-secondary btn-sm" disabled>发送流消息</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast-stack" class="position-fixed top-0 end-0 p-3"></div>
+
+    <script type="module">
+      // 1. 引入 SDK、直播会话，以及和设备约定的流号、命令号
+      import { TiRtc, TiRtcInitOptions } from '../tirtc/tirtc.es.min.js';
+      import { LiveSession, Phase } from './live-session.js';
+      import {
+        STREAMS,
+        AUDIO_INPUT_SAMPLE_RATE,
+        COMMAND,
+        textOf,
+        hex,
+        requestDeviceStatus,
+        sendHelloMessage,
+      } from './protocol.js';
+
+      // 会话阶段对应的徽章文案和颜色。对讲中是播放中的附加状态，不单独占一个阶段
+      const PHASE_BADGE = {
+        [Phase.IDLE]: { text: '未播放', className: 'text-bg-secondary' },
+        [Phase.CONNECTING]: { text: '连接中', className: 'text-bg-warning' },
+        [Phase.PLAYING]: { text: '播放中', className: 'text-bg-success' },
+        [Phase.FAILED]: { text: '连接失败', className: 'text-bg-danger' },
+      };
+
+      // 播放器 wasm 下载完成前不能播放。按钮是否可点都由 render() 根据这个标记和会话状态决定
+      let wasmReady = false;
+      // 已经用哪个 App ID 初始化过。用户改了 App ID 再点播放时，需要重新初始化
+      let initializedAppId = null;
+
+      // 2. 元素只查一次。后面都走 ui，点击处理和 render 不再各自写选择器
+      const $ = (selector) => document.querySelector(selector);
+      const ui = {
+        view: $('#video-view'),
+        badge: $('#status-badge'),
+        deviceId: $('input[name=device-id]'),
+        token: $('input[name=token]'),
+        appId: $('input[name=app-id]'),
+        play: $('button[name=play]'),
+        stop: $('button[name=stop]'),
+        talkStart: $('button[name=talk-start]'),
+        talkStop: $('button[name=talk-stop]'),
+        sendCommand: $('button[name=send-command]'),
+        sendStreamMessage: $('button[name=send-stream-message]'),
+        toasts: $('#toast-stack'),
+      };
+
+      // 3. 页面辅助：读链接参数、初始化 SDK、弹出提示
+      function readUrlParams() {
+        const search = new URLSearchParams(window.location.search);
+        return {
+          deviceId: search.get('device_id') || '',
+          token: search.get('token') || '',
+          appId: search.get('app_id') || '',
+        };
+      }
+
+      function ensureSdkInitialized(appId) {
+        if (initializedAppId === appId) return;
+        TiRtc.initialize(TiRtcInitOptions({ appId }));
+        initializedAppId = appId;
+      }
+
+      // 提示内容用 textContent 写入。设备回包可能含特殊字符，不能当成 HTML 插进去
+      function toast(message, type = 'info', duration = 5000) {
+        const alert = document.createElement('div');
+        alert.className = `alert alert-${type} mb-2`;
+        alert.setAttribute('role', 'alert');
+        alert.textContent = message;
+        ui.toasts.append(alert);
+        setTimeout(() => alert.remove(), duration);
+      }
+
+      // 4. 根据会话状态刷新徽章和按钮。点击处理里不要再各自改 disabled
+      function render(state) {
+        const playing = state.phase === Phase.PLAYING;
+        const badge = wasmReady ? PHASE_BADGE[state.phase] : { text: '加载播放器中', className: 'text-bg-secondary' };
+        const text = state.talking ? `${badge.text} · 对讲中` : badge.text;
+
+        ui.badge.className = `badge ${badge.className}`;
+        ui.badge.title = state.error ? state.error.message : '';
+        ui.badge.textContent = text;
+
+        const canPlay = wasmReady && (state.phase === Phase.IDLE || state.phase === Phase.FAILED);
+        ui.play.disabled = !canPlay;
+        ui.stop.disabled = state.phase === Phase.IDLE;
+        ui.talkStart.disabled = !playing || state.talking;
+        ui.talkStop.disabled = !state.talking;
+        ui.sendCommand.disabled = !playing;
+        ui.sendStreamMessage.disabled = !playing;
+      }
+
+      // 5. 创建一个直播会话。页面只订阅事件和调用方法，连接、播放、对讲都在 LiveSession 里
+      const session = new LiveSession({
+        view: ui.view,
+        streams: STREAMS,
+        audioInputOptions: { codec: 'g711a', sampleRate: AUDIO_INPUT_SAMPLE_RATE },
+      });
+
+      session.on('change', render);
+
+      // 命令和流消息在连上设备时就挂好。不用等用户先点一次发送
+      session.on('command', ({ commandId, data }) => {
+        const text = textOf(data);
+        if (commandId === COMMAND.GET_DEVICE_STATUS_RESULT) {
+          toast(`设备状态响应: ${text}`, 'success');
+          return;
+        }
+        console.log(`received command ${hex(commandId)} payload=${text}`);
+      });
+
+      session.on('streamMessage', ({ streamId, timestampMs, data }) => {
+        const text = textOf(data);
+        if (text) toast(`收到设备流消息: ${text}`, 'success');
+        console.log(`received stream message stream_id=${hex(streamId)} timestamp_ms=${timestampMs} payload=${text}`);
+      });
+
+      // 关掉页面前释放连接和麦克风。dispose 之后这个会话不能再用
+      function disposeSession() {
+        window.removeEventListener('beforeunload', disposeSession);
+        session.dispose();
+      }
+      window.addEventListener('beforeunload', disposeSession);
+
+      // 6. 按钮只做校验和调用。失败时会话自己回到对应状态，页面这里负责提示
+      ui.play.addEventListener('click', () => {
+        const deviceId = ui.deviceId.value.trim();
+        if (!deviceId) {
+          toast('请输入设备ID');
+          return;
+        }
+        ensureSdkInitialized(ui.appId.value.trim());
+        session.start({ deviceId, token: ui.token.value.trim() }).catch((error) => {
+          toast(`连接失败：${error.message}`, 'danger');
+        });
+      });
+
+      ui.stop.addEventListener('click', () => {
+        session.stop();
+      });
+
+      ui.talkStart.addEventListener('click', () => {
+        session.startTalkback().catch((error) => toast(`开始对讲失败：${error.message}`, 'danger'));
+      });
+
+      ui.talkStop.addEventListener('click', () => {
+        session.stopTalkback().catch((error) => toast(`停止对讲失败：${error.message}`, 'danger'));
+      });
+
+      ui.sendCommand.addEventListener('click', () => {
+        const connection = session.connection;
+        if (!connection) return;
+        requestDeviceStatus(connection)
+          .then(() => toast('已发送设备状态请求'))
+          .catch((error) => toast(`发送命令失败：${error.message}`, 'danger'));
+      });
+
+      ui.sendStreamMessage.addEventListener('click', () => {
+        const connection = session.connection;
+        if (!connection) return;
+        sendHelloMessage(connection)
+          .then(() => toast('已发送流消息'))
+          .catch((error) => toast(`发送流消息失败：${error.message}`, 'danger'));
+      });
+
+      // 7. 先用链接参数填表并初始化 SDK，再等播放器 wasm 下载完，播放按钮才会放开
+      const params = readUrlParams();
+      if (params.deviceId) ui.deviceId.value = params.deviceId;
+      if (params.token) ui.token.value = params.token;
+      if (params.appId) ui.appId.value = params.appId;
+
+      ensureSdkInitialized(ui.appId.value.trim());
+      render(session.state);
+
+      try {
+        await TiRtc.videoOutputReady();
+        wasmReady = true;
+        render(session.state);
+      } catch (error) {
+        toast(`播放器加载失败：${error.message}`, 'danger');
+      }
+    </script>
+
+    <!-- vconsole -->
+    <!-- <script src="https://cdnjs.snrat.com/ajax/libs/eruda/3.0.1/eruda.min.js"></script> -->
+    <script src="../vendor/eruda.js"></script>
+    <script>
+      if (location?.search?.includes('enable-vconsole')) eruda.init();
+    </script>
+  </body>
+</html>
