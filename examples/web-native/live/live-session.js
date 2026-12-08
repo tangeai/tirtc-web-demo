@@ -161,6 +161,7 @@ export class LiveSession extends Emitter {
       }
       await audioInput.attach();
     } catch (reason) {
+      audioInput.stop(); // 麦克风可能已经打开，stopTalkback 看到 talking 为 false 不会再关
       if (seq === this.#seq) this.#setState({ talking: false });
       throw toError(reason);
     }
